@@ -31,8 +31,6 @@ type
     widgetset.
   }
 
-  { TBGRADefaultBitmap }
-
   TBGRADefaultBitmap = class(TBGRACustomBitmap)
   private
     { Bounds checking which are shared by drawing functions. These functions check
@@ -844,19 +842,19 @@ begin
   result := GetArrow.StartSize;
 end;
 
+{$OPTIMIZATION OFF}
 procedure TBGRADefaultBitmap.SetArrowEndSize(AValue: TPointF);
 begin
-  {$PUSH}{$OPTIMIZATION OFF}
   GetArrow.EndSize := AValue;
-  {$POP}
 end;
+{$OPTIMIZATION DEFAULT}
 
+{$OPTIMIZATION OFF}
 procedure TBGRADefaultBitmap.SetArrowStartSize(AValue: TPointF);
 begin
-  {$PUSH}{$OPTIMIZATION OFF}
   GetArrow.StartSize := AValue;
-  {$POP}
 end;
+{$OPTIMIZATION DEFAULT}
 
 function TBGRADefaultBitmap.GetArrowEndOffset: single;
 begin
@@ -1191,10 +1189,8 @@ begin
   begin
     DiscardBitmapChange;
     SetSize(TBGRACustomBitmap(Source).Width, TBGRACustomBitmap(Source).Height);
-
-    if ACopyProperties then TBGRACustomBitmap(Source).CopyPropertiesTo(Self);
-
     PutImage(0, 0, TBGRACustomBitmap(Source), dmSet);
+    if ACopyProperties then TBGRACustomBitmap(Source).CopyPropertiesTo(Self);
     if Source is TBGRADefaultBitmap then
     begin
       HotSpot := TBGRADefaultBitmap(Source).HotSpot;
@@ -1420,7 +1416,7 @@ function TBGRADefaultBitmap.GetPixel256(x, y, fracX256, fracY256: int32or64;
 begin
   if (fracX256 = 0) and (fracY256 = 0) then
     result := GetPixel(x,y)
-  else if AResampleFilter = rfBox then
+  else if AResampleFilter in [rfBox, rfNearest] then
   begin
     if fracX256 >= 128 then inc(x);
     if fracY256 >= 128 then inc(y);
@@ -1527,7 +1523,7 @@ function TBGRADefaultBitmap.GetPixelCycle256(x, y, fracX256,
 begin
   if (fracX256 = 0) and (fracY256 = 0) then
     result := GetPixelCycle(x,y)
-  else if AResampleFilter = rfBox then
+  else if AResampleFilter in [rfBox, rfNearest] then
   begin
     if fracX256 >= 128 then inc(x);
     if fracY256 >= 128 then inc(y);
@@ -3676,7 +3672,7 @@ begin
   LoadFromBitmapIfNeeded;
   ix := round(x*256);
   iy := round(y*256);
-  if ScanInterpolationFilter = rfBox then
+  if ScanInterpolationFilter in [rfBox, rfNearest] then
   begin
     ix := PositiveMod((ix+128)+(ScanOffset.X shl 8), FScanWidth shl 8) shr 8;
     iy := PositiveMod((iy+128)+(ScanOffset.Y shl 8), FScanHeight shl 8) shr 8;

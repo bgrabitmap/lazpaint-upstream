@@ -82,7 +82,8 @@ type
 
   {* Base class for the universal bitmap (of any colorspace) }
 
-  { TCustomUniversalBitmap }
+  TCustomUniversalBitmap = class;
+  TCustomUniversalBitmapArray = array of TCustomUniversalBitmap;
 
   TCustomUniversalBitmap = class(TFPCustomImage, IBGRAScanner)
   private
@@ -210,11 +211,16 @@ type
     function GetUnique: TCustomUniversalBitmap; virtual;
     function Duplicate(ACopyProperties: boolean=false): TCustomUniversalBitmap; virtual;
     procedure CopyPropertiesTo(ABitmap: TCustomUniversalBitmap); virtual;
-    {** Get a part of the image with repetition in both directions. It means
-      that if the bounds are within the image, the result is just that part
-      of the image, but if the bounds are bigger than the image, the image
-      is tiled. }
-    function GetPart(const ARect: TRect; ACopyProperties: Boolean=False): TCustomUniversalBitmap; virtual;
+    {** Get a part of the image. If the bounds are within the image, the result is just that part of the image,
+        but if the bounds are bigger than the image, the image is tiled in both directions if ATile is True
+        and filled with transparent pixels if ATile is False. }
+    function GetPart(const ARect: TRect; ACopyProperties: Boolean=False; ATile: Boolean=True): TCustomUniversalBitmap; overload; virtual;
+    procedure GetPart(const ARects: TRectArray; var ABitmaps: TCustomUniversalBitmapArray;
+                      ACopyProperties: Boolean=False; ATile: Boolean=True); overload; virtual;
+    function GetPart(const ARect: TPhysicalRect; PreserveMoreData: Boolean=False;
+                     ACopyProperties: Boolean=False; ATile: Boolean=True): TCustomUniversalBitmap; overload; virtual;
+    procedure GetPart(const ARects: TPhysicalRectArray; var ABitmaps: TCustomUniversalBitmapArray;
+                      PreserveMoreData: Boolean=False; ACopyProperties: Boolean=False; ATile: Boolean=True); overload; virtual;
 
     procedure InvalidateBitmap; virtual;         //call if you modify with Scanline
     procedure LoadFromBitmapIfNeeded; virtual;   //call to ensure that data is up to date
@@ -292,12 +298,15 @@ type
     {** Save image to a file in the specified image format }
     procedure SaveToFileUTF8(const AFilenameUTF8: string; AFormat: TBGRAImageFormat); overload; virtual;
 
-    {** Save image to a stream with the specified image writer }{inherited
-    procedure SaveToStream (Str:TStream; Handler:TFPCustomImageWriter);
-   }{** Save image to a stream in the specified image format }
-    procedure SaveToStreamAs(AStream: TStream; AFormat: TBGRAImageFormat); virtual;
+    {** Save image to a stream. False preserves existing data and starts at the current position. }
+    procedure SaveToStream(Str: TStream; Handler: TFPCustomImageWriter); overload;
+    procedure SaveToStream(Str: TStream; Handler: TFPCustomImageWriter; ATruncate: boolean); overload;
+    {** Save image to a stream in the specified image format. The original overload truncates. }
+    procedure SaveToStreamAs(AStream: TStream; AFormat: TBGRAImageFormat); overload; virtual;
+    procedure SaveToStreamAs(AStream: TStream; AFormat: TBGRAImageFormat; ATruncate: boolean); overload;
     {** Save image to a stream in PNG format }
-    procedure SaveToStreamAsPng(AStream: TStream); virtual;
+    procedure SaveToStreamAsPng(AStream: TStream); overload; virtual;
+    procedure SaveToStreamAsPng(AStream: TStream; ATruncate: boolean); overload;
 
     {==== Clipping ====}
 
@@ -1124,11 +1133,19 @@ begin
 end;
 
 function TCustomUniversalBitmap.InternalDuplicate(ACopyProperties: boolean): TCustomUniversalBitmap;
+var
+  y: integer;
 begin
   LoadFromBitmapIfNeeded;
   result := InternalNew;
   result.SetSize(FWidth,FHeight);
-  Move(FDataByte^, result.FDataByte^, FRowSize*FHeight);
+  if LineOrder = result.LineOrder then
+    Move(FDataByte^, result.FDataByte^, FRowSize*FHeight)
+  else
+    // InternalNew may return an owning bitmap with the class's default order.
+    // Copy logical rows so an externally supplied buffer is not flipped.
+    for y := 0 to FHeight - 1 do
+      Move(GetScanLineByte(y)^, result.GetScanLineByte(y)^, FRowSize);
   result.InvalidateBitmap;
   result.Caption := Caption;
   if ACopyProperties then CopyPropertiesTo(result);
@@ -2530,10 +2547,8 @@ begin
   if Source is TCustomUniversalBitmap then
   begin
     SetSize(TCustomUniversalBitmap(Source).Width, TCustomUniversalBitmap(Source).Height);
-
-    if ACopyProperties then TCustomUniversalBitmap(Source).CopyPropertiesTo(Self);
-
     PutImage(0, 0, TCustomUniversalBitmap(Source), dmSet);
+    if ACopyProperties then TCustomUniversalBitmap(Source).CopyPropertiesTo(Self);
   end else
   if Source is TFPCustomImage then
   begin
@@ -2649,12 +2664,14 @@ begin
   end;
 end;
 
-function TCustomUniversalBitmap.GetPart(const ARect: TRect; ACopyProperties: Boolean=False): TCustomUniversalBitmap;
+function TCustomUniversalBitmap.GetPart(const ARect: TRect;
+                                        ACopyProperties: Boolean; ATile: Boolean): TCustomUniversalBitmap;
 var
   sx, sy: integer;
   xSrc0, ySrc, remainX, xSrc, yDest, copyCount, copyByte: integer;
   pSrc, pDest, pSrcLine: PByte;
 begin
+  ARect.NormalizeRect;
   sx := ARect.Width;
   sy := ARect.Height;
   if (sx = 0) or (sy = 0) then exit(nil);
@@ -2669,6 +2686,8 @@ begin
   LoadFromBitmapIfNeeded;
   xSrc0 := PositiveMod(ARect.Left, FWidth);
   ySrc := PositiveMod(ARect.Top, FHeight);
+
+  if ATile then
   for yDest := 0 to sy-1 do
   begin
     xSrc := xSrc0;
@@ -2696,8 +2715,54 @@ begin
     end;
     inc(ySrc);
     if ySrc = FHeight then ySrc := 0;
+  end
+  else
+  begin
+    result.FillTransparent;
+    result.PutImage(-ARect.Left, -ARect.Top, Self, dmSet);
   end;
+
   result.InvalidateBitmap;
+end;
+
+procedure TCustomUniversalBitmap.GetPart(const ARects: TRectArray; var ABitmaps: TCustomUniversalBitmapArray;
+                                         ACopyProperties: Boolean; ATile: Boolean);
+var
+   i, last: Integer;
+   curBitmap: TCustomUniversalBitmap;
+
+begin
+  for i:=Low(ARects) to High(ARects) do
+  begin
+    curBitmap:= GetPart(ARects[i], ACopyProperties, ATile);
+
+    last:= Length(ABitmaps);
+    SetLength(ABitmaps, last+1);
+    ABitmaps[last]:= curBitmap;
+  end;
+end;
+
+function TCustomUniversalBitmap.GetPart(const ARect: TPhysicalRect; PreserveMoreData: Boolean;
+                                        ACopyProperties: Boolean; ATile: Boolean): TCustomUniversalBitmap;
+begin
+  Result:= GetPart(PhysicalSizeToRoundedPixels(ARect, Self, PreserveMoreData), ACopyProperties, ATile);
+end;
+
+procedure TCustomUniversalBitmap.GetPart(const ARects: TPhysicalRectArray; var ABitmaps: TCustomUniversalBitmapArray;
+                                         PreserveMoreData: Boolean; ACopyProperties: Boolean; ATile: Boolean);
+var
+   i, last: Integer;
+   curBitmap: TCustomUniversalBitmap;
+
+begin
+  for i:=Low(ARects) to High(ARects) do
+  begin
+    curBitmap:= GetPart(ARects[i], PreserveMoreData, ACopyProperties, ATile);
+
+    last:= Length(ABitmaps);
+    SetLength(ABitmaps, last+1);
+    ABitmaps[last]:= curBitmap;
+  end;
 end;
 
 procedure TCustomUniversalBitmap.SetSize(AWidth, AHeight: integer);
@@ -2896,6 +2961,58 @@ procedure TCustomUniversalBitmap.SaveToFileUTF8(const AFilenameUTF8: string; AFo
 begin
   if UniDrawerClass = nil then RaiseMissingUniDrawer;
   UniDrawerClass.SaveToFileUTF8(self, AFilenameUTF8, AFormat);
+end;
+
+procedure TCustomUniversalBitmap.SaveToStream(Str: TStream; Handler: TFPCustomImageWriter);
+begin
+  inherited SaveToStream(Str, Handler);
+end;
+
+procedure TCustomUniversalBitmap.SaveToStream(Str: TStream;
+  Handler: TFPCustomImageWriter; ATruncate: boolean);
+var View: TBGRAImageWriteStream;
+begin
+  if ATruncate then inherited SaveToStream(Str, Handler)
+  else
+  begin
+    View := TBGRAImageWriteStream.Create(Str);
+    try
+      inherited SaveToStream(View, Handler);
+    finally
+      View.Free;
+    end;
+  end;
+end;
+
+procedure TCustomUniversalBitmap.SaveToStreamAs(AStream: TStream;
+  AFormat: TBGRAImageFormat; ATruncate: boolean);
+var View: TBGRAImageWriteStream;
+begin
+  if ATruncate then SaveToStreamAs(AStream, AFormat)
+  else
+  begin
+    View := TBGRAImageWriteStream.Create(AStream);
+    try
+      SaveToStreamAs(View, AFormat);
+    finally
+      View.Free;
+    end;
+  end;
+end;
+
+procedure TCustomUniversalBitmap.SaveToStreamAsPng(AStream: TStream; ATruncate: boolean);
+var View: TBGRAImageWriteStream;
+begin
+  if ATruncate then SaveToStreamAsPng(AStream)
+  else
+  begin
+    View := TBGRAImageWriteStream.Create(AStream);
+    try
+      SaveToStreamAsPng(View);
+    finally
+      View.Free;
+    end;
+  end;
 end;
 
 procedure TCustomUniversalBitmap.SaveToStreamAs(AStream: TStream;

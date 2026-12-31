@@ -619,6 +619,8 @@ type
 
 implementation
 
+uses BGRALightness;
+
 { TCustomRenderer3D }
 
 function TCustomRenderer3D.GetProjectionDefined: boolean;
@@ -626,13 +628,13 @@ begin
   result := FProjectionDefined;
 end;
 
-{$PUSH}{$OPTIMIZATION OFF} // avoids internal error 2012090607
+{$OPTIMIZATION OFF} // avoids internal error 2012090607
 procedure TCustomRenderer3D.SetProjection(const AValue: TProjection3D);
 begin
   FProjection := AValue;
   FProjectionDefined := true;
 end;
-{$POP}
+{$OPTIMIZATION DEFAULT}
 
 { TBGRAMaterial3D }
 
@@ -1092,15 +1094,15 @@ begin
   if FAutoDiffuseColor then
   begin
     if ALightLightness <> 32768 then
-      inc(Context^.lightness, CombineLightness(DiffuseLightnessTerm32768,ALightLightness) )
+      inc(Context^.lightness, CombineLightness3D(DiffuseLightnessTerm32768,ALightLightness) )
     else
       inc(Context^.lightness, DiffuseLightnessTerm32768 );
   end else
   begin
     if FDiffuseLightness <> 32768 then
-      inc(Context^.lightness, CombineLightness(DiffuseLightnessTerm32768,CombineLightness(FDiffuseLightness,ALightLightness)) )
+      inc(Context^.lightness, CombineLightness3D(DiffuseLightnessTerm32768,CombineLightness3D(FDiffuseLightness,ALightLightness)) )
     else
-      inc(Context^.lightness, CombineLightness(DiffuseLightnessTerm32768,ALightLightness) );
+      inc(Context^.lightness, CombineLightness3D(DiffuseLightnessTerm32768,ALightLightness) );
   end;
 end;
 

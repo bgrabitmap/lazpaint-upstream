@@ -3159,8 +3159,9 @@ begin
     end;
   end;
   if FBrushInfoList.Count = 0 then
-  begin
     FBrushInfoList.Add(TLazPaintBrush.Create(0,True));
+  if (FBrushInfoList.Count = 1) and (BrushAt[0].Stream64 = '') then
+  begin
     s := BGRAResource.GetResourceStream('defaultbrush.lzp');
     FBrushInfoList.Add(TLazPaintBrush.CreateFromStream(s));
     s.Free;
