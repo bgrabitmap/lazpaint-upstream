@@ -27,7 +27,7 @@ uses
 {=== Miscellaneous types ===}
 
   {* Current version expressed as an integer with each part multiplied by 100 }
-  const BGRABitmapVersion = 11060600;
+  const BGRABitmapVersion = 11080000;
 
   {* String representation of the version, numbers separated by dots }
   function BGRABitmapVersionStr: string;
@@ -161,11 +161,15 @@ var
   {** Detect the file format of a given file }
   function DetectFileFormat(AFilenameUTF8: string): TBGRAImageFormat;
   {** Detect the file format of a given stream. _ASuggestedExtensionUTF8_ can
-      be provided to guess the format }
+      be provided to guess the format. Stream position is unchanged. }
   function DetectFileFormat(AStream: TStream; ASuggestedExtensionUTF8: string = ''): TBGRAImageFormat;
   {** Returns the file format that is most likely to be stored in the
       given filename (according to its extension) }
   function SuggestImageFormat(AFilenameOrExtensionUTF8: string): TBGRAImageFormat;
+  {** Returns the image size of the given file }
+  function GetImageSizeInFile(AFilename: string): TPoint;
+  {** Returns the image size in the given stream (stream position is modified) }
+  function GetImageSizeInStream(AStream: TStream): TPoint;
   {** Returns a likely image extension for the format }
   function SuggestImageExtension(AFormat: TBGRAImageFormat): string;
   {** Create an image reader for the given format }
@@ -647,13 +651,16 @@ type
     {** Lanczos with radius 4, high contrast }
     rfLanczos4,
     {** Best quality using rfMitchell or rfSpline }
-    rfBestQuality);
+    rfBestQuality,
+    {** Nearest neighbor: each pixel is copied from the source pixel under its center,
+        without any blending. When getting a pixel, same as _rfBox_ }
+    rfNearest);
 
 const
   {** List of strings to represent resample filters }
   ResampleFilterStr : array[TResampleFilter] of string =
    ('Box','Linear','HalfCosine','Cosine','Bicubic','Mitchell','Spline',
-    'Lanczos2','Lanczos3','Lanczos4','BestQuality');
+    'Lanczos2','Lanczos3','Lanczos4','BestQuality','Nearest');
 
   {** Gives the sample filter represented by a string }
   function StrToResampleFilter(str: string): TResampleFilter;
@@ -675,8 +682,9 @@ type
   TBGRAImageReader = class(TFPCustomImageReader)
     {** Return bitmap information (size, bit depth) }
     function GetQuickInfo(AStream: TStream): TQuickImageInfo; virtual; abstract;
-    {** Return a draft of the bitmap, the ratio may change compared to the original width and height (useful to make thumbnails) }
-    function GetBitmapDraft(AStream: TStream; AMaxWidth, AMaxHeight: integer; out AOriginalWidth,AOriginalHeight: integer): TBGRACustomBitmap; virtual; abstract;
+    {** Return a draft of the bitmap, the ratio may change compared to the original width and height (useful to make thumbnails).
+        Stream position is unchanged. }
+    function GetBitmapDraft(AStream: TStream; {%H-}AMaxWidth, {%H-}AMaxHeight: integer; out AOriginalWidth,AOriginalHeight: integer): TBGRACustomBitmap; virtual;
   end;
 
   {* Generic definition for a PNG writer with alpha option }
@@ -717,7 +725,9 @@ function ResourceFile(AFilename: string): string;
 
 implementation
 
-uses Math, SysUtils, BGRAUTF8, FPWriteBMP, FPReadPNM, FPWritePNM, FPWriteXPM{$IFNDEF BGRABITMAP_CORE},
+uses Math, SysUtils,
+  BGRAUTF8, BGRAUnits, BGRALightness, FPWriteBMP, BGRAReadPNM, FPWritePNM, FPWriteXPM
+  {$IFNDEF BGRABITMAP_CORE},
   FPReadXwd, FPReadXPM, FPReadPcx,
   FPWriteJPEG, FPWritePCX,
   FPWriteTGA{$ENDIF};
@@ -742,6 +752,68 @@ end;
 
 {$DEFINE INCLUDE_IMPLEMENTATION}
 {$I geometrytypes.inc}
+
+type
+  { Non-owning view used by image writers that rewind and truncate their stream.
+    The image starts at zero in this view, while existing trailing data is kept. }
+  TBGRAImageWriteStream = class(TStream)
+  private
+    FStream: TStream;
+    FOffset: Int64;
+  protected
+    function GetSize: Int64; override;
+    procedure SetSize(const AValue: Int64); override;
+  public
+    constructor Create(AStream: TStream);
+    function Read(var Buffer; Count: LongInt): LongInt; override;
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+  end;
+
+constructor TBGRAImageWriteStream.Create(AStream: TStream);
+begin
+  inherited Create;
+  FStream := AStream;
+  FOffset := AStream.Position;
+end;
+
+function TBGRAImageWriteStream.GetSize: Int64;
+begin
+  Result := FStream.Size - FOffset;
+  if Result < 0 then Result := 0;
+end;
+
+procedure TBGRAImageWriteStream.SetSize(const AValue: Int64);
+begin
+  if AValue < 0 then raise EInvalidOperation.Create('Invalid image stream size');
+  // Ignore the initial truncation and never shrink existing trailing data.
+  if AValue > GetSize then FStream.Size := FOffset + AValue;
+end;
+
+function TBGRAImageWriteStream.Read(var Buffer; Count: LongInt): LongInt;
+begin
+  Result := FStream.Read(Buffer, Count);
+end;
+
+function TBGRAImageWriteStream.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  Result := FStream.Write(Buffer, Count);
+end;
+
+function TBGRAImageWriteStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+var NewPosition: Int64;
+begin
+  case Ord(Origin) of
+    0: NewPosition := Offset;
+    1: NewPosition := FStream.Position - FOffset + Offset;
+    2: NewPosition := GetSize + Offset;
+  else
+    raise EInvalidOperation.Create('Invalid image stream seek origin');
+  end;
+  if NewPosition < 0 then raise EInvalidOperation.Create('Invalid image stream position');
+  FStream.Position := FOffset + NewPosition;
+  Result := FStream.Position - FOffset;
+end;
 
 {$DEFINE INCLUDE_IMPLEMENTATION}
 {$I unibitmap.inc}
@@ -1062,6 +1134,27 @@ begin
   result := false;
 end;
 
+{ TBGRAImageReader }
+
+function TBGRAImageReader.GetBitmapDraft(AStream: TStream; AMaxWidth,
+  AMaxHeight: integer; out AOriginalWidth, AOriginalHeight: integer): TBGRACustomBitmap;
+var
+  prevPos: Int64;
+begin
+  // default implementation simply reads the image
+  // but a specific implementation can read only the relevant data
+  // to make an image of size AMaxWidth by AMaxHeight
+  result := BGRABitmapFactory.Create;
+  prevPos := AStream.Position;
+  try
+    result.LoadFromStream(AStream, self, []);
+  finally
+    AStream.Position := prevPos;
+  end;
+  AOriginalWidth:= result.Width;
+  AOriginalHeight:= result.Height;
+end;
+
 
 function CheckPutImageBounds(x, y, tx, ty: integer; out minxb, minyb, maxxb,
   maxyb, ignoreleft: integer; const cliprect: TRect): boolean;
@@ -1202,7 +1295,7 @@ begin
   end;
 end;
 
-function DetectFileFormat(AStream: TStream; ASuggestedExtensionUTF8: string
+function DetectFileFormat(AStream: TStream; ASuggestedExtensionUTF8: string = ''
   ): TBGRAImageFormat;
 var
   scores: array[TBGRAImageFormat] of integer;
@@ -1468,6 +1561,40 @@ begin
   if (ext = '.webp') then result := ifWebP else
   if (ext = '.avif') then result := ifAvif;
 
+end;
+
+function GetImageSizeInFile(AFilename: string): TPoint;
+var
+  stream: TFileStreamUTF8;
+  imageFormat: TBGRAImageFormat;
+  reader: TFPCustomImageReader;
+begin
+  stream := nil;
+  reader := nil;
+  try
+    imageFormat := DetectFileFormat(AFilename);
+    reader := CreateBGRAImageReader(imageFormat);
+    stream := TFileStreamUTF8.Create(AFilename, fmOpenRead);
+    result := reader.ImageSize(stream);
+  finally
+    reader.Free;
+    stream.Free;
+  end;
+end;
+
+function GetImageSizeInStream(AStream: TStream): TPoint;
+var
+  imageFormat: TBGRAImageFormat;
+  reader: TFPCustomImageReader;
+begin
+  reader := nil;
+  try
+    imageFormat := DetectFileFormat(AStream);
+    reader := CreateBGRAImageReader(imageFormat);
+    result := reader.ImageSize(AStream);
+  finally
+    reader.Free;
+  end;
 end;
 
 function SuggestImageExtension(AFormat: TBGRAImageFormat): string;
@@ -1816,8 +1943,7 @@ initialization
   {$IFNDEF BGRABITMAP_CORE}
   BGRARegisterImageWriter(ifTarga, TFPWriterTarga, false, 'TARGA Format', 'tga');
   BGRARegisterImageWriter(ifXPixMap, TFPWriterXPM, false, 'XPM Format', 'xpm');
-  BGRARegisterImageHandlers(ifPortableAnyMap, TFPReaderPNM, TFPWriterPNM,
-    False, 'Netpbm Portable aNyMap', 'pnm;pbm;pgm;ppm');
+  BGRARegisterImageWriter(ifPortableAnyMap, TFPWriterPNM, false, 'Netpbm Portable aNyMap', 'pnm;pbm;pgm;ppm');
   BGRARegisterImageReader(ifXwd, TFPReaderXWD, false, 'XWD Format', 'xwd');
 
   //the other readers/writers are registered by their unit
